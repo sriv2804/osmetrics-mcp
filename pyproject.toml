@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osmetrics-mcp"
+version = "0.1.0"
+description = "A small, read-only MCP server that serves synthetic OS metrics."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.4,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+osmetrics-mcp = "osmetrics_mcp.__main__:main"
+
+[tool.setuptools]
+packages = ["osmetrics_mcp"]
+
+[tool.setuptools.package-data]
+osmetrics_mcp = ["data/*.csv"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
