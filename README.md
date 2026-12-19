@@ -23,6 +23,8 @@ Built on the official [MCP Python SDK](https://github.com/modelcontextprotocol/p
 - instants: ISO timestamps (`2026-01-14T02:50:00Z`), `HH:MM` on the dataset's day, `now`, `now-2h`;
 - ranges: `last 1h`, `START/END` (e.g. `02:30/03:30`) or `START to END`. Ranges are half-open, `[start, end)`.
 
+**Choosing "now" per call.** `query_metric`, `top_processes`, `detect_cpu_hog` and `compare_windows` take an optional `reference_time` argument. When a client passes one, `now`, `now-2h` and `last 1h` resolve against it for that call only. When it's omitted, the dataset default applies. The argument takes an ISO timestamp, `HH:MM`, or `now-6h` (relative to the default). Every response echoes the `reference_time` it used and a `reference_time_source` of `client` or `dataset_default`. Absolute times are unaffected. For example, `detect_cpu_hog(window="last 1h", reference_time="2026-01-14T03:30:00Z")` scans 02:30–03:30.
+
 ### Resources
 
 - `metrics://catalog`: the schema, units, time range, reference time, process list, limits and known incident ids.

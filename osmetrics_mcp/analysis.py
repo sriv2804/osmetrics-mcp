@@ -9,11 +9,13 @@ with ``isError: true``. Anything else is a real fault and propagates.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import datetime, timedelta
 from statistics import fmean
 
 from .data import METRICS, PROCESS_FIELDS, STEP, Dataset
 from .timeparse import (
+    TimeContext,
     TimeParseError,
     fmt,
     fmt_duration,
@@ -49,13 +51,39 @@ def _metric(name: str) -> str:
     return name
 
 
-def _clamp(ds: Dataset, start: datetime, end: datetime, label: str) -> tuple[int, int, list[str]]:
+def clock(ds: Dataset, reference_time: str | None = None) -> TimeContext:
+    """The clock for one call: the client's ``reference_time`` if given, else the dataset's default.
+
+    ``reference_time`` takes any instant form (ISO timestamp, 'HH:MM', 'now-6h'), resolved against
+    the dataset's default reference time. It is what 'now' and 'last ...' then mean for that call.
+    """
+    default = ds.time_context
+    if reference_time is None or not str(reference_time).strip():
+        return default
+    try:
+        ref = parse_instant(reference_time, default)
+    except TimeParseError as e:
+        raise ToolInputError(f"reference_time: {e}") from None
+    return replace(default, reference=ref)
+
+
+def _ref_info(ds: Dataset, ctx: TimeContext) -> dict:
+    return {
+        "reference_time": fmt(ctx.reference),
+        "reference_time_source": "dataset_default" if ctx.reference == ds.reference_time else "client",
+    }
+
+
+def _clamp(
+    ds: Dataset, start: datetime, end: datetime, label: str, ctx: TimeContext | None = None
+) -> tuple[int, int, list[str]]:
     """Map [start, end) to sample indices, clamping to the data. Returns (i0, i1, notes)."""
     notes: list[str] = []
     if end <= ds.start or start >= ds.end:
+        ref = (ctx or ds.time_context).reference
         raise ToolInputError(
             f"{label} {fmt(start)} .. {fmt(end)} has no data; the dataset covers "
-            f"{fmt(ds.start)} .. {fmt(ds.end)} (reference time 'now' = {fmt(ds.reference_time)})"
+            f"{fmt(ds.start)} .. {fmt(ds.end)} ('now' for this call = {fmt(ref)})"
         )
     if start < ds.start or end > ds.end:
         notes.append(f"{label} clamped to the dataset ({fmt(ds.start)} .. {fmt(ds.end)})")
@@ -67,17 +95,17 @@ def _clamp(ds: Dataset, start: datetime, end: datetime, label: str) -> tuple[int
     return i0, i1, notes
 
 
-def _range(ds: Dataset, text: str, label: str) -> tuple[int, int, list[str]]:
+def _range(ds: Dataset, ctx: TimeContext, text: str, label: str) -> tuple[int, int, list[str]]:
     try:
-        start, end = parse_range(text, ds.time_context)
+        start, end = parse_range(text, ctx)
     except TimeParseError as e:
         raise ToolInputError(f"{label}: {e}") from None
-    return _clamp(ds, start, end, label)
+    return _clamp(ds, start, end, label, ctx)
 
 
-def _instant(ds: Dataset, text: str, label: str) -> datetime:
+def _instant(ctx: TimeContext, text: str, label: str) -> datetime:
     try:
-        return parse_instant(text, ds.time_context)
+        return parse_instant(text, ctx)
     except TimeParseError as e:
         raise ToolInputError(f"{label}: {e}") from None
 
@@ -118,8 +146,16 @@ def catalog(ds: Dataset) -> dict:
         "timezone": "UTC",
         "time_rules": (
             "'now' and relative ranges such as 'last 1h' resolve against reference_time, never the wall clock. "
-            "Ranges are half-open [start, end). Bare 'HH:MM' means that time on the dataset's day."
+            "Each time-taking tool also accepts an optional reference_time argument; when given, it replaces "
+            "reference_time for that call only. Ranges are half-open [start, end). "
+            "Bare 'HH:MM' means that time on the dataset's day."
         ),
+        "reference_time_override": {
+            "argument": "reference_time",
+            "accepted_by": ["query_metric", "top_processes", "detect_cpu_hog", "compare_windows"],
+            "forms": "ISO timestamp, 'HH:MM' on the dataset's day, or 'now-6h' (relative to the default)",
+            "default": fmt(ds.reference_time),
+        },
         "metrics": [{"name": m.name, "unit": m.unit, "description": m.description} for m in METRICS.values()],
         "process_samples": {
             "fields": PROCESS_FIELDS,
@@ -141,14 +177,23 @@ def list_metrics(ds: Dataset) -> dict:
 # --------------------------------------------------------------------------- query_metric
 
 
-def query_metric(ds: Dataset, name: str, start: str, end: str, agg: str = "avg", step: str = "5m") -> dict:
+def query_metric(
+    ds: Dataset,
+    name: str,
+    start: str,
+    end: str = "now",
+    agg: str = "avg",
+    step: str = "5m",
+    reference_time: str | None = None,
+) -> dict:
     _metric(name)
+    ctx = clock(ds, reference_time)
     if agg not in AGGS:
         raise ToolInputError(f"unknown agg '{agg}'; use one of {list(AGGS)}")
-    t0, t1 = _instant(ds, start, "start"), _instant(ds, end, "end")
+    t0, t1 = _instant(ctx, start, "start"), _instant(ctx, end, "end")
     if t1 <= t0:
         raise ToolInputError(f"end {fmt(t1)} must be after start {fmt(t0)}")
-    i0, i1, notes = _clamp(ds, t0, t1, "range")
+    i0, i1, notes = _clamp(ds, t0, t1, "range", ctx)
 
     step_td = _duration(step, "step")
     step_min = max(1, math.ceil(step_td.total_seconds() / 60))
@@ -177,6 +222,7 @@ def query_metric(ds: Dataset, name: str, start: str, end: str, agg: str = "avg",
         "step": fmt_duration(timedelta(minutes=step_min)),
         "step_adjusted": step_min != requested_step,
         "window": _window_info(ds, i0, i1),
+        **_ref_info(ds, ctx),
         "points": points,
         "notes": notes,
     }
@@ -185,21 +231,24 @@ def query_metric(ds: Dataset, name: str, start: str, end: str, agg: str = "avg",
 # --------------------------------------------------------------------------- top_processes
 
 
-def top_processes(ds: Dataset, at_or_range: str, n: int = 5, sort_by: str = "cpu") -> dict:
+def top_processes(
+    ds: Dataset, at_or_range: str, n: int = 5, sort_by: str = "cpu", reference_time: str | None = None
+) -> dict:
     if sort_by not in SORT_KEYS:
         raise ToolInputError(f"unknown sort_by '{sort_by}'; use one of {list(SORT_KEYS)}")
     if not 1 <= n <= MAX_TOP_N:
         raise ToolInputError(f"n must be between 1 and {MAX_TOP_N}; got {n}")
 
+    ctx = clock(ds, reference_time)
     notes: list[str] = []
     if is_range(at_or_range):
-        i0, i1, notes = _range(ds, at_or_range, "at_or_range")
+        i0, i1, notes = _range(ds, ctx, at_or_range, "at_or_range")
         mode = "range"
     else:
-        ts = _instant(ds, at_or_range, "at_or_range")
-        if ts == ds.end:
-            ts = ds.end - STEP  # 'now' is the exclusive end; use the last sample.
-            notes.append("'now' is the end of the data; using the last sample")
+        ts = _instant(ctx, at_or_range, "at_or_range")
+        if ts == ctx.reference:
+            ts = ctx.reference - STEP  # 'now' is an exclusive end: use the minute that ends at it.
+            notes.append("'now' is an exclusive end; using the 1m sample that ends at it")
         if not ds.start <= ts < ds.end:
             raise ToolInputError(
                 f"time {fmt(ts)} has no data; the dataset covers {fmt(ds.start)} .. {fmt(ds.end)}"
@@ -233,6 +282,7 @@ def top_processes(ds: Dataset, at_or_range: str, n: int = 5, sort_by: str = "cpu
         "window": _window_info(ds, i0, i1),
         "aggregation": "mean over the window" if mode == "range" else "single 1m sample",
         "sort_by": sort_by,
+        **_ref_info(ds, ctx),
         "host_cpu_util_pct": _r(fmean(host_cpu)),
         "processes": rows[:n],
         "notes": notes,
@@ -291,11 +341,16 @@ def _episode(ds: Dataset, s: int, e: int, window: tuple[int, int], threshold: fl
 
 
 def detect_cpu_hog(
-    ds: Dataset, window: str = "last 24h", threshold_pct: float = 85, min_duration: str = "5m"
+    ds: Dataset,
+    window: str = "last 24h",
+    threshold_pct: float = 85,
+    min_duration: str = "5m",
+    reference_time: str | None = None,
 ) -> dict:
     if not 0 < threshold_pct <= 100:
         raise ToolInputError(f"threshold_pct must be in (0, 100]; got {threshold_pct}")
-    i0, i1, notes = _range(ds, window, "window")
+    ctx = clock(ds, reference_time)
+    i0, i1, notes = _range(ds, ctx, window, "window")
     min_samples = max(1, math.ceil(_duration(min_duration, "min_duration") / STEP))
 
     cpu = ds.series["cpu_util_pct"]
@@ -314,6 +369,7 @@ def detect_cpu_hog(
 
     return {
         "window": _window_info(ds, i0, i1),
+        **_ref_info(ds, ctx),
         "metric": CPU_HOG_METRIC,
         "rule": f"{CPU_HOG_METRIC} >= {threshold_pct}% for at least {fmt_duration(min_samples * STEP)}",
         "episode_count": len(episodes),
@@ -338,10 +394,13 @@ def list_incident_ids(ds: Dataset) -> list[str]:
 # --------------------------------------------------------------------------- compare_windows
 
 
-def compare_windows(ds: Dataset, metric: str, window_a: str, window_b: str) -> dict:
+def compare_windows(
+    ds: Dataset, metric: str, window_a: str, window_b: str, reference_time: str | None = None
+) -> dict:
     _metric(metric)
-    a0, a1, notes_a = _range(ds, window_a, "window_a")
-    b0, b1, notes_b = _range(ds, window_b, "window_b")
+    ctx = clock(ds, reference_time)
+    a0, a1, notes_a = _range(ds, ctx, window_a, "window_a")
+    b0, b1, notes_b = _range(ds, ctx, window_b, "window_b")
     va, vb = ds.series[metric][a0:a1], ds.series[metric][b0:b1]
     mean_a, mean_b, max_a, max_b = fmean(va), fmean(vb), max(va), max(vb)
 
@@ -351,6 +410,7 @@ def compare_windows(ds: Dataset, metric: str, window_a: str, window_b: str) -> d
     return {
         "metric": metric,
         "unit": METRICS[metric].unit,
+        **_ref_info(ds, ctx),
         "window_a": {**_window_info(ds, a0, a1), "mean": _r(mean_a), "max": _r(max_a), "samples": len(va)},
         "window_b": {**_window_info(ds, b0, b1), "mean": _r(mean_b), "max": _r(max_b), "samples": len(vb)},
         "delta": {

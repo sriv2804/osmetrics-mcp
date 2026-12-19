@@ -19,7 +19,8 @@ from .data import Dataset, default_dataset
 INSTRUCTIONS = (
     "Read-only OS metrics for one synthetic host: 24 hours at 1-minute resolution. "
     "Times are UTC. 'now' and ranges like 'last 1h' resolve against the dataset's reference time "
-    "(see the metrics://catalog resource), never the wall clock. "
+    "(see the metrics://catalog resource), never the wall clock. Pass reference_time to a tool to set "
+    "'now' for that call. "
     "To diagnose slowness: read the catalog, run detect_cpu_hog, then drill down with "
     "top_processes and compare_windows."
 )
@@ -32,6 +33,18 @@ RangeText = Annotated[
         description=(
             "Time range. 'last 1h', 'last 30m', 'START/END' or 'START to END', where START/END is an ISO "
             "timestamp (2026-01-14T02:50:00Z), 'HH:MM' on the dataset's day, 'now' or 'now-2h'."
+        )
+    ),
+]
+
+
+RefTime = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Optional. What 'now' means for this call: an ISO timestamp (2026-01-14T03:30:00Z), 'HH:MM' on "
+            "the dataset's day, or 'now-6h'. 'now', 'now-2h' and 'last 1h' then resolve against it. "
+            "Omit to use the dataset's default reference time (see metrics://catalog)."
         )
     ),
 ]
@@ -90,13 +103,14 @@ def build_server(
             Literal["avg", "max", "min", "p95"], Field(description="How to aggregate the 1m samples in each step.")
         ] = "avg",
         step: Annotated[str, Field(description="Bucket size, e.g. '1m', '5m', '1h'. Minimum 1m.")] = "5m",
+        reference_time: RefTime = None,
     ) -> CallToolResult:
         """Return one metric as a time series aggregated on the server.
 
         The result has at most 300 points. If the range and step would give more, the server widens
         the step and says so in 'notes' and 'step_adjusted'.
         """
-        return _run(analysis.query_metric, ds, name, start, end, agg, step)
+        return _run(analysis.query_metric, ds, name, start, end, agg, step, reference_time)
 
     @mcp.tool(annotations=READ_ONLY)
     def top_processes(
@@ -111,9 +125,10 @@ def build_server(
         ],
         n: Annotated[int, Field(description="How many processes to return (1-15).", ge=1, le=15)] = 5,
         sort_by: Annotated[Literal["cpu", "mem"], Field(description="Sort by CPU or memory share.")] = "cpu",
+        reference_time: RefTime = None,
     ) -> CallToolResult:
         """Top processes by CPU or memory share at a moment or averaged over a range."""
-        return _run(analysis.top_processes, ds, at_or_range, n, sort_by)
+        return _run(analysis.top_processes, ds, at_or_range, n, sort_by, reference_time)
 
     @mcp.tool(annotations=READ_ONLY)
     def detect_cpu_hog(
@@ -124,6 +139,7 @@ def build_server(
         min_duration: Annotated[
             str, Field(description="Shortest run of hot minutes to report, e.g. '5m'.")
         ] = "5m",
+        reference_time: RefTime = None,
     ) -> CallToolResult:
         """Find episodes where host CPU stayed at or above a threshold, deterministically.
 
@@ -131,16 +147,17 @@ def build_server(
         the episode, with its baseline from the 30 minutes before), and an id readable as
         incidents://{id}.
         """
-        return _run(analysis.detect_cpu_hog, ds, window, threshold_pct, min_duration)
+        return _run(analysis.detect_cpu_hog, ds, window, threshold_pct, min_duration, reference_time)
 
     @mcp.tool(annotations=READ_ONLY)
     def compare_windows(
         metric: Annotated[str, Field(description="Metric name from list_metrics.")],
         window_a: Annotated[str, Field(description="Baseline range, e.g. '02:00/02:30'. Same forms as window.")],
         window_b: Annotated[str, Field(description="Range to compare against the baseline, e.g. '02:50/03:20'.")],
+        reference_time: RefTime = None,
     ) -> CallToolResult:
         """Compare one metric across two time ranges: mean and max of each, and the delta (b minus a)."""
-        return _run(analysis.compare_windows, ds, metric, window_a, window_b)
+        return _run(analysis.compare_windows, ds, metric, window_a, window_b, reference_time)
 
     # -------------------------------------------------------------- resources
 
