@@ -121,5 +121,5 @@ async def test_diagnose_host_prompt(client):
     got = await client.get_prompt("diagnose_host", {"question": "Why was the host slow around 3 am?"})
     text = got.messages[0].content.text
     assert "Why was the host slow around 3 am?" in text
-    order = [text.index(s) for s in ("metrics://catalog", "detect_cpu_hog", "top_processes", "compare_windows")]
+    order = [text.index(s) for s in ("list_metrics", "detect_cpu_hog", "top_processes", "compare_windows")]
     assert order == sorted(order)

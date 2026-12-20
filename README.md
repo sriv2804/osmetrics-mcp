@@ -32,7 +32,7 @@ Built on the official [MCP Python SDK](https://github.com/modelcontextprotocol/p
 
 ### Prompt
 
-- `diagnose_host(question)`: tells the model to read the catalog, run the detector, then drill down with `top_processes` and `compare_windows`, and answer using only numbers the tools returned.
+- `diagnose_host(question)`: tells the model to call `list_metrics` (or use the catalog if it's attached), run the detector, then drill down with `top_processes` and `compare_windows`, and answer using only numbers the tools returned.
 
 ## Running it
 

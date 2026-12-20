@@ -196,8 +196,9 @@ def build_server(
         return (
             f"Question: {question}\n\n"
             "Answer it from the osmetrics server's data, in this order:\n"
-            "1. Read the metrics://catalog resource. Note the time range and the reference time: 'now' and "
-            "'last ...' ranges are relative to it, not to today's date. Times are UTC.\n"
+            "1. Call list_metrics (or use the metrics://catalog resource if it is already in your context). "
+            "Note the metric names, the time range and the reference time: 'now' and 'last ...' ranges are "
+            "relative to it, not to today's date. Times are UTC.\n"
             "2. Call detect_cpu_hog over the window the question is about (or 'last 24h'). Note each "
             "episode's start, end, peak and responsible process.\n"
             "3. For the episode that matches the question, call top_processes over the episode's range to "
